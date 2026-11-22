@@ -1,5 +1,6 @@
 import { MODES, newGame, play, canPlay, fadingCell, validGame } from './engine.js';
 import { Relay, DEFAULT_BROKERS } from './net.js';
+import { bestMove, LEVELS } from './ai.js';
 
 /* ---------------- helpers ---------------- */
 const $ = s => document.querySelector(s);
@@ -22,7 +23,8 @@ const REACTIONS = ['❤️', '😘', '🔥', '😂', '🥺', '😤', '👀', '�
 const myId = LS.get('ttt.id') || (() => { const id = 'u' + rand(12); LS.set('ttt.id', id); return id; })();
 let myName = LS.get('ttt.name', '');
 let S = null;              // the shared room state
-let kind = null;           // 'online' | 'local'
+let kind = null;           // 'online' | 'local' | 'cpu'
+let cpuTimer = null;
 let room = null;
 let relay = null;
 let peers = {};            // id -> last seen ms
@@ -60,17 +62,20 @@ const bothSeated = () => !!(S && S.players.X && S.players.O);
 function nameOf(p) {
   if (!S) return '';
   if (kind === 'local') return S.players[p]?.name || (p === 'X' ? 'Player 1' : 'Player 2');
+  if (kind === 'cpu') return S.players[p]?.name || (p === 'X' ? 'You' : 'Computer');
   return S.players[p]?.name || '…';
 }
 function myTurn() {
   if (!S || S.g.winner) return false;
   if (kind === 'local') return true;
+  if (kind === 'cpu') return S.g.turn === 'X' && !cpuTimer;
   return bothSeated() && S.players[S.g.turn]?.id === myId;
 }
 
 function save() {
   if (!S) return;
   if (kind === 'online') LS.set('ttt.room.' + room, S);
+  else if (kind === 'cpu') LS.set('ttt.cpu', S);
   else LS.set('ttt.local', S);
 }
 
@@ -84,6 +89,7 @@ function commit(next) {
   if (kind === 'online' && relay) relay.publishState(S);
   effects(prev, S, true);
   render();
+  scheduleCpu();
 }
 
 /* ---------------- actions ---------------- */
@@ -104,6 +110,7 @@ function doMove(idx) {
 
 function rematch() {
   if (!S || (kind === 'online' && !mySeat())) return;
+  clearTimeout(cpuTimer); cpuTimer = null;
   const starter = other(S.starter);
   commit({ ...S, starter, round: S.round + 1, g: newGame(S.mode, starter) });
 }
@@ -112,6 +119,7 @@ function setMode(m) {
   if (!S || !MODES[m] || (kind === 'online' && !mySeat())) return;
   if (m === S.mode && !S.g.winner && S.g.moves === 0) return;
   if (S.g.moves > 0 && !S.g.winner && !confirm(`Switch to ${MODES[m].name}? The current round will be dropped.`)) return;
+  clearTimeout(cpuTimer); cpuTimer = null;
   commit({ ...S, mode: m, round: S.round + 1, g: newGame(m, S.starter) });
 }
 
@@ -207,6 +215,68 @@ function enterOnline(code, create) {
   render();
 }
 
+/* ---------------- vs computer ---------------- */
+function scheduleCpu() {
+  if (kind !== 'cpu' || !S || S.g.winner || S.g.turn !== 'O' || cpuTimer) return;
+  const startedFor = S.v;
+  cpuTimer = setTimeout(() => {
+    // let the "thinking" text paint before searching
+    requestAnimationFrame(() => setTimeout(() => {
+      cpuTimer = null;
+      if (kind !== 'cpu' || !S || S.v !== startedFor || S.g.winner || S.g.turn !== 'O') { render(); return; }
+      const m = bestMove(S.g, S.level || 'medium');
+      const g = m >= 0 ? play(S.g, m) : null;
+      if (!g) { render(); return; }
+      const next = { ...S, g, scores: { ...S.scores } };
+      if (g.winner) { if (g.winner === 'draw') next.scores.D++; else next.scores[g.winner]++; }
+      commit(next);
+    }, 0));
+  }, 450 + Math.random() * 350);
+  render();
+}
+
+function setLevel(l) {
+  if (kind !== 'cpu' || !LEVELS[l] || l === S.level) return;
+  if (S.g.moves > 0 && !S.g.winner && !confirm(`Switch to ${LEVELS[l].name}? The current round will be dropped.`)) return;
+  clearTimeout(cpuTimer); cpuTimer = null;
+  LS.set('ttt.level', l);
+  commit({ ...S, level: l, scores: { X: 0, O: 0, D: 0 }, round: S.round + 1, g: newGame(S.mode, S.starter) });
+}
+
+function renderLevels() {
+  const wrap = $('#levels');
+  wrap.classList.toggle('hidden', kind !== 'cpu');
+  if (kind !== 'cpu') return;
+  if (!wrap.childElementCount) {
+    for (const [k, L] of Object.entries(LEVELS)) {
+      const b = document.createElement('button');
+      b.className = 'level'; b.dataset.level = k; b.textContent = L.name;
+      b.addEventListener('click', () => setLevel(k));
+      wrap.appendChild(b);
+    }
+  }
+  wrap.querySelectorAll('.level').forEach(b => b.classList.toggle('active', b.dataset.level === (S.level || 'medium')));
+}
+
+function enterCpu() {
+  leave(true);
+  kind = 'cpu';
+  room = null;
+  const saved = LS.get('ttt.cpu', null);
+  if (validState(saved) && LEVELS[saved.level]) S = saved;
+  else {
+    S = freshState();
+    S.level = LS.get('ttt.level', 'medium');
+    if (!LEVELS[S.level]) S.level = 'medium';
+  }
+  S.players = { X: { id: myId, name: myName || 'You' }, O: { id: 'cpu', name: 'Computer' } };
+  lastAnimV = S.v;
+  history.replaceState(null, '', location.pathname);
+  showGame();
+  render();
+  scheduleCpu();
+}
+
 function enterLocal() {
   leave(true);
   kind = 'local';
@@ -226,6 +296,7 @@ function enterLocal() {
 
 function leave(silent) {
   timers.forEach(clearInterval); timers = [];
+  clearTimeout(cpuTimer); cpuTimer = null;
   if (relay) { relay.close(); relay = null; }
   S = null; kind = null; room = null;
   document.title = baseTitle;
@@ -240,8 +311,8 @@ function leave(silent) {
 function showGame() {
   $('#home').classList.add('hidden');
   $('#game').classList.remove('hidden');
-  $('#roomChip').classList.toggle('local', kind === 'local');
-  $('#roomCode').textContent = kind === 'online' ? room : 'one phone';
+  $('#roomChip').classList.toggle('local', kind !== 'online');
+  $('#roomCode').textContent = kind === 'online' ? room : kind === 'cpu' ? 'vs computer' : 'one phone';
   $('#inviteCode').textContent = room || '';
   window.scrollTo(0, 0);
 }
@@ -290,6 +361,7 @@ function render() {
   renderBoard();
   renderStatus();
   renderModes();
+  renderLevels();
   const waiting = kind === 'online' && !S.players.O;
   $('#invite').classList.toggle('hidden', !waiting);
   $('#boardWrap').classList.toggle('dim', waiting);
@@ -304,7 +376,8 @@ function renderPlayers() {
     el.querySelector('.pname').textContent = !S ? '…' : pl ? nameOf(p) : 'waiting…';
     el.querySelector('.pscore').textContent = S ? S.scores[p] : 0;
     let st = '';
-    if (kind === 'online' && pl) {
+    if (kind === 'cpu' && pl) st = p === 'X' ? 'you' : LEVELS[S.level || 'medium'].name.toLowerCase();
+    else if (kind === 'online' && pl) {
       if (pl.id === myId) st = '<i class="on"></i>you';
       else st = peers[pl.id] && Date.now() - peers[pl.id] < 12000 ? '<i class="on"></i>online' : '<i></i>away';
     }
@@ -324,17 +397,19 @@ function renderStatus() {
   else if (g.winner) {
     const w = g.winner;
     const misere = g.mode === 'misere' ? ` — ${nameOf(other(w))} made three` : '';
-    if (kind === 'online' && seat) t = (w === seat ? 'You win' : `${nameOf(w)} wins`) + misere;
+    if ((kind === 'online' || kind === 'cpu') && seat) t = (w === seat ? 'You win' : `${nameOf(w)} wins`) + misere;
     else t = `${nameOf(w)} wins` + misere;
     cls += ' ' + w.toLowerCase();
   } else if (kind === 'online' && !seat) t = `Watching · ${nameOf(g.turn)}'s move`;
   else if (kind === 'online') t = myTurn() ? 'Your move' : `${nameOf(g.turn)}'s move…`;
+  else if (kind === 'cpu') t = g.turn === 'X' ? 'Your move' : 'Computer is thinking';
   else t = `${nameOf(g.turn)}'s move`;
   if (!g.winner && g.mode === 'ultimate' && (kind === 'local' || myTurn())) {
     t += g.active === -1 ? ' · any board' : '';
   }
   el.className = cls + (!g.winner ? ' t' + g.turn.toLowerCase() : '');
   el.textContent = t;
+  el.classList.toggle('thinking', kind === 'cpu' && !g.winner && g.turn === 'O');
 }
 
 function renderBoard() {
@@ -592,6 +667,7 @@ $('#joinBtn').addEventListener('click', () => {
   if (needName()) enterOnline(code, false);
 });
 $('#localBtn').addEventListener('click', () => { audio(); const v = $('#nameInput').value.trim(); if (v) { myName = v.slice(0, 16); LS.set('ttt.name', myName); } enterLocal(); });
+$('#cpuBtn').addEventListener('click', () => { audio(); const v = $('#nameInput').value.trim(); if (v) { myName = v.slice(0, 16); LS.set('ttt.name', myName); } enterCpu(); });
 $('#backBtn').addEventListener('click', () => leave(false));
 $('#roomChip').addEventListener('click', share);
 $('#inviteShare').addEventListener('click', share);

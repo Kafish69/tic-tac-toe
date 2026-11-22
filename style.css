@@ -65,6 +65,8 @@ input { font: inherit; color: inherit; }
 .divider { display: flex; align-items: center; gap: 12px; color: var(--dim); font-size: 13px; }
 .divider::before, .divider::after { content: ''; flex: 1; height: 1px; background: var(--line); }
 .foot { color: var(--dim); font-size: 13px; }
+.offline-row { display: flex; gap: 10px; }
+.offline-row .btn { flex: 1; }
 
 /* ---------- game ---------- */
 #game { gap: 22px; }
@@ -156,6 +158,14 @@ input { font: inherit; color: inherit; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .actions .btn { min-width: 180px; animation: enter .25s; }
+
+/* computer level */
+.levels { display: flex; gap: 2px; padding: 3px; border-radius: 999px; border: 1px solid var(--line); margin-bottom: -8px; }
+.level { padding: 6px 14px; border-radius: 999px; font-size: 13px; color: var(--mute); transition: color .15s, background .15s; }
+.level.active { background: var(--surface); color: var(--ink); font-weight: 500; }
+@media (hover: hover) { .level:not(.active):hover { color: var(--ink); } }
+.thinking::after { content: ''; display: inline-block; width: 1.2em; text-align: left; animation: dots 1s steps(4) infinite; }
+@keyframes dots { 0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; } }
 
 /* modes: simple pills */
 .modes { width: 100%; display: flex; justify-content: center; gap: 0; }
